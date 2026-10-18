@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import time
+# Capture before the GUI and image imports that affect the first visible frame.
+_STARTUP_STARTED = time.perf_counter()
+
 import argparse
 import json
 import os
 import queue
 import sys
 import tempfile
-import time
+import threading
 import tkinter as tk
 from tkinter import messagebox
 from pathlib import Path
@@ -24,6 +28,20 @@ DEFAULT_SIZE = 128
 RESOURCE_ROOT = (Path(sys._MEIPASS) if getattr(sys, "frozen", False)
                  else Path(__file__).resolve().parents[1])
 VERSION = (RESOURCE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_STARTUP_PROFILE_PATH: Path | None = None
+
+
+def _profile_startup(stage: str) -> None:
+    if _STARTUP_PROFILE_PATH is None:
+        return
+    elapsed_ms = (time.perf_counter() - _STARTUP_STARTED) * 1000
+    try:
+        with _STARTUP_PROFILE_PATH.open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"[DEBUG-startup-a91d] pid={os.getpid()} {elapsed_ms:.1f} ms {stage}\n"
+            )
+    except OSError:
+        pass
 
 
 class Tooltip:
@@ -56,6 +74,7 @@ class DeerWidget:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.root = tk.Tk(className="QuotaWidget")
+        _profile_startup("Tk root created")
         self.root.withdraw()
         self.root.title("Quota Widget")
         self.root.overrideredirect(True)
@@ -66,6 +85,8 @@ class DeerWidget:
             pass
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.client: QuotaClient | ClaudeQuotaClient | None = None
+        self._closing = False
+        self._cleanup_thread: threading.Thread | None = None
         self.usage: float | None = None
         self.error = ""
         self.healthy = False
@@ -75,6 +96,7 @@ class DeerWidget:
         self.provider = "codex"
         self.settings_path = Path(args.settings_path) if args.settings_path else self.default_settings_path()
         self._load_settings()
+        _profile_startup("settings loaded")
         if args.provider:
             self.provider = args.provider
 
@@ -91,7 +113,9 @@ class DeerWidget:
                 gray = ImageOps.grayscale(color).convert("RGBA")
                 gray.putalpha(color.getchannel("A"))
                 self.images[style] = (color, gray)
+        _profile_startup("font and image assets loaded")
         self.surface = LayeredWindow(self.root)
+        _profile_startup("Win32 layered surface initialized")
         self.tooltip = Tooltip(self.root)
         self.menu = self._make_menu()
         for widget in (self.root, self.canvas):
@@ -102,9 +126,13 @@ class DeerWidget:
             widget.bind("<Leave>", lambda _event: self.tooltip.hide())
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._set_appearance(self.style, self.size, save=False)
+        _profile_startup("initial frame rendered")
         self.root.deiconify()
+        _profile_startup("window shown")
+        self.root.after_idle(lambda: _profile_startup("first Tk idle; window mapped"))
         self.root.after(100, self._tick)
         self._start_client()
+        _profile_startup("initial client start returned")
 
     def _start_client(self) -> None:
         if self.client is not None:
@@ -117,6 +145,7 @@ class DeerWidget:
         self.error = ""
         self.root.title(f"{PROVIDERS[self.provider]} Quota")
         self._render()
+        _profile_startup("client frame rendered")
         if self.args.demo:
             self.usage = 42.0
             self.healthy = True
@@ -126,8 +155,11 @@ class DeerWidget:
                 if self.provider == "claude":
                     self.client = ClaudeQuotaClient(self.events)
                 else:
-                    self.client = QuotaClient(find_codex(self.args.codex_path), self.events)
+                    codex_path = find_codex(self.args.codex_path)
+                    _profile_startup("Codex executable resolved")
+                    self.client = QuotaClient(codex_path, self.events)
                 self.client.start()
+                _profile_startup("quota worker started")
             except Exception as exc:
                 self.error = str(exc)
                 self._render()
@@ -204,7 +236,7 @@ class DeerWidget:
         menu.add_cascade(label="사슴 모양", menu=style_menu)
         menu.add_cascade(label="크기", menu=size_menu)
         menu.add_separator()
-        menu.add_command(label="종료", command=self.close)
+        menu.add_command(label="종료", command=self._request_close)
         return menu
 
     def _set_appearance(self, style: str, size: int, *, save: bool = True) -> None:
@@ -244,6 +276,17 @@ class DeerWidget:
     def _popup(self, event: tk.Event) -> None:
         self.menu.tk_popup(event.x_root, event.y_root)
 
+    def _request_close(self) -> None:
+        # End the Win32 popup loop before destroying its Tk owner window.
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                ctypes.WinDLL("user32", use_last_error=True).EndMenu()
+            except (AttributeError, OSError):
+                pass
+        self.root.after_idle(self.close)
+
     def _show_tooltip(self, _event: tk.Event | None) -> None:
         text = self.error or f"{PROVIDERS[self.provider]} 5시간 사용률 · 1분 간격 조회"
         if self.args.demo:
@@ -272,14 +315,29 @@ class DeerWidget:
         self.root.after(100, self._tick)
 
     def close(self) -> None:
-        if self.client is not None:
-            self.client.close()
-            self.client = None
-        self.tooltip.hide()
-        self.root.destroy()
+        if self._closing:
+            return
+        self._closing = True
+        _profile_startup("close requested")
+        client, self.client = self.client, None
+        if client is not None:
+            self._cleanup_thread = threading.Thread(
+                target=client.close, name="quota-client-cleanup"
+            )
+            self._cleanup_thread.start()
+        try:
+            self.tooltip.hide()
+        finally:
+            self.root.destroy()
+            _profile_startup("Tk root destroyed")
 
     def run(self) -> None:
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            if self._cleanup_thread is not None:
+                self._cleanup_thread.join()
+                _profile_startup("client cleanup finished")
 
 
 def probe(codex_path: str | None, provider: str = "codex") -> int:
@@ -319,16 +377,52 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--settings-path")
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--profile-startup", action="store_true")
     parser.add_argument("--close-after-seconds", type=int, default=0)
     return parser.parse_args()
 
 
 def main() -> int:
+    global _STARTUP_PROFILE_PATH
     args = parse_args()
+    if args.profile_startup:
+        profile_path = Path(tempfile.gettempdir()) / "QuotaWidget-startup.log"
+        try:
+            with profile_path.open("a", encoding="utf-8") as stream:
+                stream.write(f"\n[DEBUG-startup-a91d] pid={os.getpid()} run started\n")
+        except OSError:
+            print("Startup profile could not be created.", file=sys.stderr)
+        else:
+            _STARTUP_PROFILE_PATH = profile_path
+            _profile_startup("module imports and arguments parsed")
     if args.probe:
         return probe(args.codex_path, args.provider or "codex")
+    mutex = None
+    kernel32 = None
     try:
-        DeerWidget(args).run()
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+            kernel32.CreateMutexW.restype = wintypes.HANDLE
+            kernel32.ReleaseMutex.argtypes = (wintypes.HANDLE,)
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            ctypes.set_last_error(0)
+            mutex = kernel32.CreateMutexW(None, True, r"Local\QuotaWidget-SingleInstance")
+            error = ctypes.get_last_error()
+            if not mutex:
+                raise ctypes.WinError(error)
+            if error == 183:  # ERROR_ALREADY_EXISTS
+                kernel32.CloseHandle(mutex)
+                mutex = None
+                return 0
+        _profile_startup("GUI construction started")
+        widget = DeerWidget(args)
+        _profile_startup("GUI construction returned")
+        widget.run()
+        _profile_startup("GUI closed; cleanup finished")
         return 0
     except Exception as exc:
         try:
@@ -336,6 +430,10 @@ def main() -> int:
         except Exception:
             print(f"Quota Widget: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if mutex:
+            kernel32.ReleaseMutex(mutex)
+            kernel32.CloseHandle(mutex)
 
 
 if __name__ == "__main__":

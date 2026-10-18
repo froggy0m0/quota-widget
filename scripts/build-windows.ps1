@@ -60,7 +60,8 @@ VSVersionInfo(
         Get-Content $log, "$log.err"
         if ($p.ExitCode -ne 0) { throw 'Windows Python tests failed.' }
         $arguments = @('-m','PyInstaller','--noconfirm','--clean','--onefile','--windowed',
-            '--name', $releaseName, '--add-data', ('"{0}\assets;assets"' -f $sourceRoot),
+            '--name', $releaseName, '--icon', ('"{0}\assets\QuotaWidget.ico"' -f $sourceRoot),
+            '--add-data', ('"{0}\assets;assets"' -f $sourceRoot),
             '--add-data', ('"{0}\VERSION;."' -f $sourceRoot),
             '--version-file', ('"{0}"' -f $versionFile), '--hidden-import','PIL._tkinter_finder',
             '--distpath', ('"{0}"' -f $distRoot), '--workpath', ('"{0}"' -f $workRoot),
