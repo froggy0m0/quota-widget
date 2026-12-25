@@ -1,6 +1,7 @@
 """Find or create a GitHub PR after a successful push."""
 
 import argparse
+import html
 import json
 import re
 import shlex
@@ -10,13 +11,114 @@ from urllib.parse import quote
 import sys
 sys.dont_write_bytecode = True  # 대상 저장소에 __pycache__ 생성을 막는다.
 
-# Hook modules also run directly from this directory when invoked by Git.
-sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
-from canonical_review import repository_root, result_path
-
-
 DRAFT_REQUIRED = 2
 REVIEW_NEXT_STEP = "[PR] 다음 단계: canvas-trace/WORKFLOW.md의 PR 교차검토와 병합 절차를 수행하세요."
+LOCAL_FILE_URI_RE = re.compile(r"(?<![A-Za-z0-9+.-])file://", re.IGNORECASE)
+LOCAL_ABS_PATH_RE = re.compile(r"^(?:/(?!/)|[A-Za-z]:[/\\]|\\\\)")
+WINDOWS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[/\\]|\\\\)")
+FENCE_OPEN_RE = re.compile(r"^(?:[ \t]*>[ \t]*)*[ \t]*(`{3,}|~{3,})(.*)$")
+MARKDOWN_LINK_RE = re.compile(
+    r"\[(?:\\.|[^\[\]]|\[(?:\\.|[^\]])*\])*\]\([ \t\r\n]*(?:<([^>\n]+)>|([^)\s]+))"
+)
+REF_LINK_DEF_RE = re.compile(
+    r"^[ \t]*\[(?:\\.|[^\]\n])+\]:(?:[ \t]*\r?\n[ \t]*|[ \t]*)(?:<([^>\n]+)>|(\S+))",
+    re.MULTILINE,
+)
+HTML_ATTR_LINK_RE = re.compile(
+    r"\b(?:href|src)[ \t]*=[ \t]*(?:\"([^\"]+)\"|'([^']+)'|([^\s>]+))",
+    re.IGNORECASE,
+)
+AUTOLINK_RE = re.compile(r"<([^\s<>]+)>")
+INLINE_SPAN_BREAK_RE = re.compile(
+    r"\r?\n(?:[ \t]*\r?\n|[ \t]*(?:#{1,6}(?:[ \t]|$)|>|[-*+][ \t]|\d+[.)][ \t]|`{3,}|~{3,}|(?:[-*_][ \t]*){3,}(?:\r?\n|$)|={1,}[ \t]*(?:\r?\n|$)))"
+)
+
+
+def _strip_markdown_code(text: str, *, allow_fences: bool = True) -> str:
+    """Remove closed Markdown code fences and single-block inline code spans."""
+    lines = text.splitlines(keepends=True)
+    kept_lines: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if allow_fences and (match := FENCE_OPEN_RE.match(line.rstrip("\r\n"))):
+            fence, info = match.groups()
+            if fence[0] == "~" or "`" not in info:
+                close_re = re.compile(rf"^(?:[ \t]*>[ \t]*)*[ \t]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+                end = idx + 1
+                while end < len(lines) and not close_re.match(lines[end].rstrip("\r\n")):
+                    end += 1
+                if end < len(lines):
+                    kept_lines.append("\n")  # Keep paragraph separation across removed fences.
+                    idx = end + 1
+                    continue
+        kept_lines.append(line)
+        idx += 1
+
+    plain = "".join(kept_lines)
+    out: list[str] = []
+    pos = 0
+    while pos < len(plain):
+        if plain[pos] == "\\" and pos + 1 < len(plain):
+            out.append(plain[pos : pos + 2])
+            pos += 2
+        elif plain[pos] == "`":
+            tick_end = pos
+            while tick_end < len(plain) and plain[tick_end] == "`":
+                tick_end += 1
+            ticks = plain[pos:tick_end]
+            # Inline code spans cannot cross blank lines or new block boundaries.
+            break_match = INLINE_SPAN_BREAK_RE.search(plain, tick_end)
+            block_end = break_match.start() if break_match else len(plain)
+            search = tick_end
+            close = -1
+            while (candidate := plain.find(ticks, search, block_end)) != -1:
+                after = candidate + len(ticks)
+                before_tick = candidate > 0 and plain[candidate - 1] == "`"
+                after_tick = after < len(plain) and plain[after] == "`"
+                if not before_tick and not after_tick:
+                    close = candidate
+                    break
+                search = candidate + 1
+            if close != -1:
+                pos = close + len(ticks)
+                continue
+            out.append(ticks)
+            pos = tick_end
+        else:
+            out.append(plain[pos])
+            pos += 1
+    return "".join(out)
+
+
+def _is_local_target(target: str) -> bool:
+    decoded = html.unescape(target).strip()
+    return bool(LOCAL_FILE_URI_RE.search(decoded) or LOCAL_ABS_PATH_RE.match(decoded))
+
+
+def _contains_local_link(text: str, *, allow_fences: bool = True) -> bool:
+    stripped = _strip_markdown_code(text, allow_fences=allow_fences)
+    if LOCAL_FILE_URI_RE.search(html.unescape(stripped)):
+        return True
+    for pattern in (MARKDOWN_LINK_RE, REF_LINK_DEF_RE, HTML_ATTR_LINK_RE):
+        for match in pattern.finditer(stripped):
+            target = next(group for group in match.groups() if group is not None)
+            if _is_local_target(target):
+                return True
+    for match in AUTOLINK_RE.finditer(stripped):
+        decoded = html.unescape(match.group(1)).strip()
+        if LOCAL_FILE_URI_RE.search(decoded) or WINDOWS_PATH_RE.match(decoded):
+            return True
+    return False
+
+
+def validate_pr_text(title: str, body: str) -> None:
+    """Reject local file URIs or local absolute path links in PR title or body."""
+    if _contains_local_link(title, allow_fences=False) or _contains_local_link(body):
+        raise ValueError(
+            "PR 제목이나 본문에 로컬 파일 경로(file:// 또는 PC 절대 경로 링크)가 포함되어 있습니다. "
+            "GitHub URL이나 저장소 상대 경로로 바꿔 주세요."
+        )
 
 
 def gh_api(endpoint: str, *args: str, payload: dict | None = None) -> object:
@@ -29,27 +131,13 @@ def gh_api(endpoint: str, *args: str, payload: dict | None = None) -> object:
 
 
 def create_pr(repository: str, branch: str, target: str, commit: str, *, title: str, body: str) -> str:
+    validate_pr_text(title, body)
     endpoint = f"repos/{repository}"
     work_ref = f"{endpoint}/git/ref/heads/{quote(branch, safe='/')}"
     target_ref = f"{endpoint}/git/ref/heads/{quote(target, safe='/')}"
     target_commit = gh_api(target_ref)["object"]["sha"]
     if not isinstance(target_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", target_commit):
         raise ValueError("원격 대상 브랜치의 커밋 SHA가 올바르지 않습니다.")
-    root = repository_root()
-    base = subprocess.check_output(
-        ["git", "merge-base", "--", target_commit, commit], text=True, cwd=root,
-    ).strip()
-    commits = subprocess.check_output(["git", "rev-list", f"{base}..{commit}"], text=True, cwd=root)
-    reasons = []
-    for sha in commits.splitlines():
-        path = result_path(sha)
-        if path.is_file():
-            record = json.loads(path.read_text(encoding="utf-8"))
-            if record.get("status") == "no_update":
-                reasons.append(f"- `{sha[:12]}` {record['reason']}")
-
-    if reasons:
-        body = body.rstrip() + "\n\n## 정본 갱신이 불필요했던 이유\n\n" + "\n".join(reasons)
     if gh_api(work_ref)["object"]["sha"] != commit:
         raise ValueError("원격 작업 브랜치가 지정한 커밋을 가리키지 않습니다.")
     pr = gh_api(f"{endpoint}/pulls", "--input", "-", payload={
@@ -65,6 +153,11 @@ def check_pr(
     if title is not None or body is not None:
         if commit is None or not (title and title.strip() and body and body.strip()):
             print("[PR] 초안을 제출하려면 커밋 SHA와 비어 있지 않은 제목·본문이 모두 필요합니다.", file=sys.stderr)
+            return 1
+        try:
+            validate_pr_text(title, body)
+        except ValueError as error:
+            print(f"[PR] {error}", file=sys.stderr)
             return 1
     owner = repository.split("/", 1)[0]
     try:
