@@ -20,8 +20,9 @@ from quota import QuotaClient, find_codex
 from layered_window import LayeredWindow
 from rendering import render_frame
 from claude_quota import ClaudeQuotaClient
+from gemini_quota import GeminiQuotaClient
 
-PROVIDERS = {"codex": "Codex", "claude": "Claude"}
+PROVIDERS = {"codex": "Codex", "claude": "Claude", "gemini": "Gemini"}
 STYLES = {"round": "동글 사슴", "antlers": "작은 뿔 사슴"}
 SIZES = (128, 160)
 DEFAULT_SIZE = 128
@@ -84,7 +85,7 @@ class DeerWidget:
         except tk.TclError:
             pass
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
-        self.client: QuotaClient | ClaudeQuotaClient | None = None
+        self.client: QuotaClient | ClaudeQuotaClient | GeminiQuotaClient | None = None
         self._closing = False
         self._cleanup_thread: threading.Thread | None = None
         self.usage: float | None = None
@@ -154,6 +155,8 @@ class DeerWidget:
             try:
                 if self.provider == "claude":
                     self.client = ClaudeQuotaClient(self.events)
+                elif self.provider == "gemini":
+                    self.client = GeminiQuotaClient(self.events)
                 else:
                     codex_path = find_codex(self.args.codex_path)
                     _profile_startup("Codex executable resolved")
@@ -263,7 +266,7 @@ class DeerWidget:
         color, gray = self.images[self.style]
         frame = render_frame(
             color, gray, self.size, self.usage, self.healthy, self.value_font,
-            missing_text="—" if self.provider == "claude" else "--",
+            missing_text="—" if self.provider != "codex" else "--",
         )
         self.surface.present(frame)
 
@@ -304,7 +307,7 @@ class DeerWidget:
                 self.healthy = True
                 self.error = ""
             else:
-                if self.provider == "claude":
+                if self.provider != "codex":
                     self.usage = None
                 self.healthy = False
                 self.error = str(value)
@@ -342,10 +345,14 @@ class DeerWidget:
 
 def probe(codex_path: str | None, provider: str = "codex") -> int:
     events: queue.Queue[tuple[str, object]] = queue.Queue()
-    client: QuotaClient | ClaudeQuotaClient | None = None
+    client: QuotaClient | ClaudeQuotaClient | GeminiQuotaClient | None = None
     try:
-        client = (ClaudeQuotaClient(events) if provider == "claude"
-                  else QuotaClient(find_codex(codex_path), events))
+        if provider == "claude":
+            client = ClaudeQuotaClient(events)
+        elif provider == "gemini":
+            client = GeminiQuotaClient(events)
+        else:
+            client = QuotaClient(find_codex(codex_path), events)
         client.start()
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
@@ -356,6 +363,8 @@ def probe(codex_path: str | None, provider: str = "codex") -> int:
             if kind == "usage":
                 if provider == "claude":
                     print(f"PASS: local Claude usage cache, displayed usage {float(_value):.0f}%.")
+                elif provider == "gemini":
+                    print(f"PASS: agy Gemini five-hour quota, displayed usage {float(_value):.0f}%.")
                 else:
                     print("PASS: read the 300-minute Codex quota without a model request.")
                 return 0
@@ -370,7 +379,7 @@ def probe(codex_path: str | None, provider: str = "codex") -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Quota Widget: Codex / Claude 5-hour quota deer widget")
+    parser = argparse.ArgumentParser(description="Quota Widget: Codex / Claude / Gemini 5-hour quota deer widget")
     parser.add_argument("--version", action="version", version=f"Quota Widget {VERSION}")
     parser.add_argument("--codex-path")
     parser.add_argument("--provider", choices=tuple(PROVIDERS))
