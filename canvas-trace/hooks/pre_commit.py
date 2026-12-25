@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-from canonical_review import CANONICAL_PATH, CANVAS_PATH, INDEX_PATH
+from canonical_review import CANONICAL_PATH, CANVAS_PATH, INDEX_PATH, is_tool_path
 
 CANVAS_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}_.+\.md")
 LINK_LINE = re.compile(r"\[([^\[\]`]+)\]\((https?://[^\s()]+)\)")
@@ -107,6 +107,8 @@ def main() -> int:
     for status, path in zip(entries[::2], entries[1::2]):
         if path.startswith(CANVAS_PATH) and status in {"A", "M"}:
             canvases.append(path)
+        elif is_tool_path(path):
+            continue
         elif path == INDEX_PATH or (path.startswith(CANONICAL_PATH) and path.endswith(".md")):
             continue
         elif path.lower().endswith(".md"):

@@ -175,10 +175,11 @@ def record_review(result: dict, app_id: int, token: str) -> int:
     ):
         raise ValueError("GitHub에서 기대한 검사 기록을 확인하지 못했습니다.")
     print(f"[PR 검토] #{number} {check_name} {conclusion}: {check['html_url']}")
+    advice_reminder = "(pre-push 참고 조언이나 교차검토 중 비차단 제안이 있으면 최종 보고 하단에 '참고 조언'으로 포함하세요.)"
     if conclusion == "success":
-        print("[PR 검토] 다음 단계: 검토 결과를 채팅(사전 승인 시 새 PR 댓글 1건)으로 공유하고 사람에게 최종 squash 병합 판단을 인계하세요.")
+        print(f"[PR 검토] 다음 단계: 검토 결과를 채팅(사전 승인 시 새 PR 댓글 1건)으로 공유하고 사람에게 최종 squash 병합 판단을 인계하세요. 사람이 웹 squash 병합 화면의 커밋 본문에 붙여 넣을 인덱스 요약을 text 코드 블록으로 최종 보고에 포함하세요(1~4줄 불릿, 관련 이슈·선행 PR이 있을 때만 빈 줄 뒤 Ref: 추가, 현재 PR 번호는 제목에 자동 부착되므로 생략). {advice_reminder}")
         return 0
-    print("[PR 검토] 다음 단계: 검토·기록 결과와 다음 조치를 공유하고 병합 단계로 넘기지 마세요.")
+    print(f"[PR 검토] 다음 단계: 검토·기록 결과와 다음 조치를 공유하고 병합 단계로 넘기지 마세요. {advice_reminder}")
     return 1
 
 
