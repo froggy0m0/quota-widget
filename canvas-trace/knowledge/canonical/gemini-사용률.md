@@ -24,19 +24,17 @@ description: Antigravity CLI에서 조회한 Gemini 5시간 사용률을 위젯�
 - **표시값 기준 (명시된 기준):** `(1 - remaining_fraction) × 100`을 계산해 위젯에 정수 퍼센트로 표시한다. 예를 들어 `remaining_fraction`이 `0.92`이면 `8%`를 표시한다. (근거: [2026-12-13_gemini-사용률.md](../canvases/2026-12-13_gemini-사용률.md) Windows EXE 검증 기준, REASONS 1. Gemini 사용량 데이터 출처)
 - **반환값 및 툴팁 (코드에서 관찰한 동작):**
   - `get_five_hour_usage`는 `round((1 - remaining) * 100, 8)`의 값을 반환한다. 잔여 비율이 정수 `0` 또는 `1`이면 각각 정수 `100` 또는 `0`을 반환하며, 실수 입력에는 실수를 반환한다.
-  - 정상 조회 시 `DeerWidget._tick`은 `("usage", value)` 이벤트를 받아 `self.usage = float(value)`, `self.healthy = True`, `self.error = ""`로 갱신하며, 툴팁 기본 문구는 `"Gemini 5시간 사용률 · 1분 간격 조회"`이다.
+  - 정상 조회 시 Gemini 상태를 정상으로 갱신해 해당 사용률을 표시하며, 툴팁 기본 문구는 `"Gemini 5시간 사용률 · 1분 간격 조회"`이다.
 
 ### 3. 폴링 및 프로세스 실행 방식
 
 - **폴링·타임아웃·콘솔 숨김 (명시된 기준):** `agy usage --json` 조회가 완료된 뒤 60초(`POLL_SECONDS = 60`)를 기다린다. 호출마다 20초 타임아웃을 적용하며 Windows에서는 `CREATE_NO_WINDOW` 플래그를 사용한다. (근거: [2026-12-13_gemini-사용률.md](../canvases/2026-12-13_gemini-사용률.md) REASONS 2. CLI 폴링 방식과 콘솔 창 숨김)
-- **서브프로세스 호출 세부 (코드에서 관찰한 동작):** `read_usage`는 `subprocess.run(["agy", "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", check=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))`로 실행한다.
 
 ## 예외와 종료 조건
 
 ### 1. 조회 실패 시 표시 초기화
 
 - **표시 초기화 정책 (명시된 기준):** 조회에 실패하거나 `agy`를 사용할 수 없을 때는 Codex와 달리 이전 사용률을 유지하지 않고 `None`으로 비워 `—`를 표시한다. (근거: [2026-12-13_gemini-사용률.md](../canvases/2026-12-13_gemini-사용률.md) 요구사항과 작업 범위, REASONS 3. 오류·미연결 시 `—` 초기화 정책)
-- **UI 상태 전이 (코드에서 관찰한 동작):** `src/main.py`의 `DeerWidget._tick`에서 `kind != "usage"`이고 `self.provider != "codex"`이면 `self.usage = None`, `self.healthy = False`, `self.error = str(value)`로 설정하고, `_render`에서 `missing_text="—"`로 렌더링한다.
 
 ### 2. 예외 변환 및 오류 메시지
 
