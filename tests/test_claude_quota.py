@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from claude_quota import ClaudeQuotaClient, get_five_hour_usage, read_usage, usage_path
+from claude_quota import ClaudeQuotaClient, get_five_hour_usage, get_quota_snapshot, read_usage, usage_path
 
 
 class ClaudeUsageTests(unittest.TestCase):
@@ -17,11 +17,31 @@ class ClaudeUsageTests(unittest.TestCase):
                 self.assertEqual(get_five_hour_usage(record, now=2000), round(used))
                 self.assertEqual(get_five_hour_usage(record, now=2001), 0)
 
+    def test_detailed_client_preserves_reset_boundary_and_unsupported_weekly(self):
+        document = {"used_percentage": 43.4, "resets_at": 2000}
+        current = get_quota_snapshot(document, now=2000)
+        self.assertEqual(current.five_hour.used_percent, 43)
+        self.assertEqual(current.five_hour.reset_status, "available")
+        expired = get_quota_snapshot(document, now=2001)
+        self.assertEqual(expired.five_hour.used_percent, 0)
+        self.assertEqual(expired.five_hour.reset_status, "elapsed")
+        self.assertEqual(expired.weekly.status, "unsupported")
+
+        events = queue.Queue()
+        client = ClaudeQuotaClient(events)
+        with patch("claude_quota.usage_path") as path, patch("claude_quota.time.time", return_value=2001):
+            path.return_value.read_text.return_value = json.dumps(document)
+            client.start(details=True)
+            try:
+                self.assertEqual(events.get(timeout=2), ("usage", expired))
+            finally:
+                client.close()
+
     def test_invalid_records_are_errors_even_after_the_reset(self):
         records = [None, [], {}, {"used_percentage": 43}, {"resets_at": 2000}]
         for invalid in (None, True, "42", -1, 101, float("nan"), float("inf")):
             records.append({"used_percentage": invalid, "resets_at": 1})
-        for invalid in (None, True, "2000", float("nan"), float("inf")):
+        for invalid in (None, True, "2000", float("nan"), float("inf"), 10**400):
             records.append({"used_percentage": 43, "resets_at": invalid})
         for record in records:
             with self.subTest(record=record), self.assertRaises(ValueError):

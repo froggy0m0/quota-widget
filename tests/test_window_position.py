@@ -46,6 +46,19 @@ class WindowPositionTests(unittest.TestCase):
         surface.resize(284, 174)
         surface.move.assert_called_once_with(-284, 866)
 
+    def test_tooltip_uses_pointer_monitor_and_moves_the_popup_handle(self):
+        surface = self.surface((0, 0), (-1920, -1080, 0, -40))
+        work = surface.work_area_at(-1500, -700)
+        point, flags = surface.user.MonitorFromPoint.call_args.args
+        self.assertEqual((point.x, point.y, flags), (-1500, -700, 2))
+        self.assertEqual(work, (-1920, -1080, 0, -40))
+        popup = Mock()
+        popup.winfo_id.return_value = 345
+        surface.user.GetAncestor.return_value = 456
+        surface.move_popup(popup, -1700, -800)
+        surface.user.GetAncestor.assert_called_once_with(345, 2)
+        surface.user.SetWindowPos.assert_called_once_with(456, None, -1700, -800, 0, 0, 0x0015)
+
 
 if __name__ == "__main__":
     unittest.main()

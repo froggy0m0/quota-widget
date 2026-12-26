@@ -6,6 +6,7 @@ _STARTUP_STARTED = time.perf_counter()
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import replace
 import json
 import os
 import queue
@@ -22,6 +23,8 @@ from layered_window import LayeredWindow, enable_dpi_awareness
 from rendering import render_frame, render_panel_frame, panel_layout, bubble_row_top
 from claude_quota import ClaudeQuotaClient
 from gemini_quota import GeminiQuotaClient
+from quota_details import QuotaSnapshot, epoch_window, unavailable_window
+from quota_tooltip import popup_position, window_row
 
 PROVIDERS = {"codex": "Codex", "gemini": "Gemini", "claude": "Claude"}
 DISPLAY_MODES = {"classic": "사슴 · 숫자", "bubble": "사슴 · 말풍선", "bars": "막대 패널"}
@@ -52,6 +55,9 @@ class Tooltip:
         self.widget = widget
         self.text = ""
         self.window: tk.Toplevel | None = None
+        self.detail_rows = None
+        self.detail_anchor = None
+        self.detail_position = None
 
     def show(self, text: str) -> None:
         self.hide()
@@ -67,7 +73,65 @@ class Tooltip:
         y = self.widget.winfo_pointery() + 16
         self.window.wm_geometry(f"+{x}+{y}")
 
+    def show_details(self, rows, surface: LayeredWindow) -> None:
+        if self.detail_rows == rows:
+            return
+        if self.detail_anchor is None:
+            self.hide()
+            self.detail_anchor = (self.widget.winfo_pointerx(), self.widget.winfo_pointery())
+            self.window = tk.Toplevel(self.widget)
+            self.window.withdraw()
+            self.window.wm_overrideredirect(True)
+            self.window.wm_attributes("-topmost", True)
+            self.window.configure(bg="#2b2016")
+
+        window = self.window
+        work = surface.work_area_at(*self.detail_anchor)
+        max_width = max(1, work[2] - work[0] - 48)
+        for child in window.winfo_children():
+            child.destroy()
+        for row_index, row in enumerate(rows):
+            for column, value in enumerate(row):
+                full_width = len(row) == 1
+                right_aligned = not full_width and column in (1, 2)
+                wrap = max(1, max_width // 2) if column == 3 else 0
+                if full_width:
+                    wrap = max_width
+                label = tk.Label(
+                    window, text=value, bg="#2b2016", fg="white", justify="left", wraplength=wrap,
+                )
+                label.grid(
+                    row=row_index, column=column, columnspan=4 if full_width else 1,
+                    sticky="e" if right_aligned else "w", padx=6, pady=2,
+                )
+        window.update_idletasks()
+        if not window.winfo_viewable():
+            window.deiconify()
+            window.update_idletasks()
+        self._place_details(surface, work)
+        self.detail_rows = rows
+
+    def follow_pointer(self, x: int, y: int, surface: LayeredWindow) -> None:
+        if self.detail_anchor is None or self.detail_anchor == (x, y):
+            return
+        self.detail_anchor = (x, y)
+        self._place_details(surface, surface.work_area_at(x, y))
+
+    def _place_details(self, surface: LayeredWindow, work: tuple[int, int, int, int]) -> None:
+        window = self.window
+        size = (window.winfo_reqwidth(), window.winfo_reqheight())
+        position = popup_position(
+            self.detail_anchor, size, work, round(12 * surface.dpi_scale()),
+            panel=surface.window_bounds(),
+        )
+        if position != self.detail_position:
+            surface.move_popup(window, *position)
+            self.detail_position = position
+
     def hide(self) -> None:
+        self.detail_rows = None
+        self.detail_anchor = None
+        self.detail_position = None
         if self.window is not None:
             self.window.destroy()
             self.window = None
@@ -91,12 +155,14 @@ class DeerWidget:
         self.clients = {}
         self.provider_events = {}
         self.provider_states = {}
+        self.provider_snapshots: dict[str, QuotaSnapshot] = {}
         self._closing = False
         self._cleanup_thread: threading.Thread | None = None
         self.usage: float | None = None
         self.error = ""
         self.healthy = False
         self.started = time.monotonic()
+        self.started_wall = time.time()
         self.size = DEFAULT_SIZE
         self.style = "round"
         self.provider = "codex"
@@ -142,6 +208,7 @@ class DeerWidget:
             widget.bind("<Button-3>", self._popup)
             widget.bind("<Enter>", self._show_tooltip)
             widget.bind("<Leave>", lambda _event: self.tooltip.hide())
+        self.canvas.bind("<Motion>", self._move_tooltip)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._set_appearance(self.style, self.size, save=False)
         _profile_startup("initial frame rendered")
@@ -161,15 +228,22 @@ class DeerWidget:
                     client.close()
                 self.provider_events.pop(provider, None)
                 self.provider_states.pop(provider, None)
+                self.provider_snapshots.pop(provider, None)
         for provider in required:
             if provider in self.clients or (self.args.demo and provider in self.provider_events):
                 continue
             events = queue.Queue()
             self.provider_events[provider] = events
             self.provider_states[provider] = (None, False, "")
+            self.provider_snapshots.pop(provider, None)
             if self.args.demo:
-                self.provider_states[provider] = (
-                    {"codex": 43.0, "gemini": 8.0, "claude": 21.0}[provider], True, ""
+                used = {"codex": 43.0, "gemini": 8.0, "claude": 21.0}[provider]
+                self.provider_states[provider] = (used, True, "")
+                self.provider_snapshots[provider] = QuotaSnapshot(
+                    epoch_window(used, self.started_wall + 5460),
+                    unavailable_window("unsupported") if provider == "claude"
+                    else epoch_window(23.0 if provider == "codex" else 13.0,
+                                      self.started_wall + 187200),
                 )
                 continue
             client = None
@@ -180,7 +254,7 @@ class DeerWidget:
                     client = GeminiQuotaClient(events)
                 else:
                     client = QuotaClient(find_codex(self.args.codex_path), events)
-                client.start()
+                client.start(details=True)
                 self.clients[provider] = client
             except Exception as exc:
                 if client is not None:
@@ -213,9 +287,9 @@ class DeerWidget:
 
     def _refresh_options(self) -> None:
         self.visible_providers = [p for p in PROVIDERS if p in self.visible_providers]
-        self._save_settings()
         self._sync_menu()
         self._set_appearance(self.style, self.size, save=False, render=False)
+        self._save_settings()
         self._start_client()
 
     def _sync_menu(self) -> None:
@@ -322,7 +396,10 @@ class DeerWidget:
             temporary.replace(self.settings_path)
         except OSError:
             self.error = "설정을 저장하지 못했습니다."
-            self._show_tooltip(None)
+            if self.display_mode == "bars":
+                self.tooltip.show(self.error)
+            else:
+                self._show_tooltip(None)
 
     def _make_menu(self) -> tk.Menu:
         menu = tk.Menu(self.root, tearoff=False)
@@ -391,6 +468,8 @@ class DeerWidget:
             )
         self.canvas.configure(width=width, height=height)
         self.surface.resize(width, height, initial=not self.root.winfo_viewable())
+        if getattr(self, "tooltip", None) is not None:
+            self.tooltip.hide()
         if render:
             self._render()
         if save:
@@ -420,6 +499,7 @@ class DeerWidget:
         self.surface.present(frame)
 
     def _drag_start(self, event: tk.Event) -> None:
+        self.tooltip.hide()
         self._drag_origin = (event.x_root, event.y_root)
         self.drag_x, self.drag_y = event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y()
 
@@ -449,6 +529,7 @@ class DeerWidget:
                     break
 
     def _popup(self, event: tk.Event) -> None:
+        self.tooltip.hide()
         self.menu.tk_popup(event.x_root, event.y_root)
 
     def _request_close(self) -> None:
@@ -463,6 +544,12 @@ class DeerWidget:
         self.root.after_idle(self.close)
 
     def _show_tooltip(self, _event: tk.Event | None) -> None:
+        if self.display_mode == "bars":
+            now = time.time()
+            if self._expire_claude(now):
+                self._render()
+            self.tooltip.show_details(self._bars_rows(now), self.surface)
+            return
         text = self.error or f"{PROVIDERS[self.provider]} 5시간 사용률 · 1분 간격 조회"
         if self.args.demo:
             text = f"{PROVIDERS[self.provider]} 데모 화면 · 실제 사용량이 아닙니다."
@@ -473,6 +560,50 @@ class DeerWidget:
                 for state in [self.provider_states.get(p, (None, False, ""))]
             )
         self.tooltip.show(text)
+
+    def _move_tooltip(self, event: tk.Event) -> None:
+        if self.display_mode == "bars":
+            self.tooltip.follow_pointer(event.x_root, event.y_root, self.surface)
+
+    def _bars_rows(self, now: float) -> tuple[tuple[str, ...], ...]:
+        rows = [("데모 · 예시 데이터",)] if self.args.demo else []
+        rows.append(("기간", "사용", "잔여", "리셋까지"))
+        for provider in PROVIDERS:
+            if provider not in self.visible_providers:
+                continue
+            rows.append((PROVIDERS[provider],))
+            used, _, error = self.provider_states.get(provider, (None, False, ""))
+            snapshot = self.provider_snapshots.get(provider)
+            stale = bool(error and used is not None)
+            if stale:
+                rows.append(("조회 실패 · 이전 조회 값",))
+            if error:
+                rows.append((error,))
+            if snapshot is None:
+                if used is None:
+                    status = "—" if error else "조회 중"
+                    rows.append(("5시간", "—", "—", status))
+                    rows.append(("주간", "—", "—", "미제공" if provider == "claude" else status))
+                    continue
+                five_hour = epoch_window(used, None)
+                weekly = unavailable_window("unsupported" if provider == "claude" else "missing")
+            else:
+                five_hour, weekly = snapshot.five_hour, snapshot.weekly
+            rows.append(window_row("5시간", five_hour, provider, now, stale))
+            rows.append(window_row("주간", weekly, provider, now, stale))
+        return tuple(rows)
+
+    def _expire_claude(self, now: float) -> bool:
+        snapshot = self.provider_snapshots.get("claude")
+        if snapshot is None:
+            return False
+        window = snapshot.five_hour
+        if window.reset_status != "available" or window.resets_at >= now:
+            return False
+        window = replace(window, used_percent=0.0, reset_status="elapsed")
+        self.provider_snapshots["claude"] = replace(snapshot, five_hour=window)
+        self.provider_states["claude"] = (0.0, True, "")
+        return True
 
     def _tick(self) -> None:
         changed = False
@@ -487,14 +618,25 @@ class DeerWidget:
                     break
                 used, _, _ = self.provider_states[provider]
                 if kind == "usage":
-                    self.provider_states[provider] = (float(value), True, "")
+                    if isinstance(value, QuotaSnapshot):
+                        self.provider_snapshots[provider] = value
+                        used = value.five_hour.used_percent
+                    else:
+                        self.provider_snapshots.pop(provider, None)
+                        used = float(value)
+                    self.provider_states[provider] = (used, True, "")
                 else:
                     self.provider_states[provider] = (
                         used if provider == "codex" else None, False, str(value)
                     )
+                    if provider != "codex":
+                        self.provider_snapshots.pop(provider, None)
                 changed = True
-        if changed:
+        now = time.time()
+        if self._expire_claude(now) or changed:
             self._render()
+        if self.display_mode == "bars" and self.tooltip.detail_anchor is not None:
+            self.tooltip.show_details(self._bars_rows(now), self.surface)
         if self.args.close_after_seconds and time.monotonic() - self.started >= self.args.close_after_seconds:
             self.close()
             return

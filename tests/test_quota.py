@@ -10,7 +10,8 @@ import time
 import unittest
 from pathlib import Path
 
-from quota import ALLOWED_METHODS, QuotaClient, find_codex, get_five_hour_usage
+from quota import ALLOWED_METHODS, QuotaClient, find_codex, get_five_hour_usage, get_quota_snapshot
+from quota_details import QuotaSnapshot
 
 
 class UsageParsingTests(unittest.TestCase):
@@ -36,6 +37,28 @@ class UsageParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             get_five_hour_usage({"rateLimits": {"primary": {"usedPercent": 42, "windowDurationMins": 10080}}})
 
+    def test_snapshot_uses_both_windows_and_preserves_partial_data(self):
+        weekly = {"usedPercent": 75, "windowDurationMins": 10080, "resetsAt": 2000}
+        five_hour = {"usedPercent": 42, "windowDurationMins": 300}
+        codex = {"primary": weekly, "secondary": five_hour}
+        result = {"rateLimitsByLimitId": {"codex": codex}, "rateLimits": {"primary": weekly}}
+        details = get_quota_snapshot(result)
+        self.assertEqual(details.five_hour.used_percent, 42.0)
+        self.assertEqual(details.five_hour.reset_status, "missing")
+        self.assertEqual(details.weekly.resets_at, 2000.0)
+        five_hour["resetsAt"] = True
+        weekly["usedPercent"] = -1
+        details = get_quota_snapshot(result)
+        self.assertEqual(details.five_hour.reset_status, "invalid")
+        self.assertEqual(details.weekly.status, "invalid")
+        five_hour["resetsAt"] = 10**400
+        self.assertEqual(get_quota_snapshot(result).five_hour.reset_status, "invalid")
+        del codex["primary"]
+        self.assertEqual(get_quota_snapshot(result).weekly.status, "missing")
+        del codex["secondary"]
+        with self.assertRaises(ValueError):
+            get_quota_snapshot(result)
+
     def test_rpc_allowlist_is_narrow(self):
         self.assertEqual(ALLOWED_METHODS, {"initialize", "initialized", "account/rateLimits/read"})
 
@@ -54,14 +77,20 @@ for line in sys.stdin:
         sys.exit(9)
 '''
         events = queue.Queue()
-        client = QuotaClient("unused", events, command_prefix=[sys.executable, "-u", "-c", fake_server])
-        client.start()
-        try:
-            kind, value = events.get(timeout=3)
-            self.assertEqual((kind, value), ("usage", 42.0))
-        finally:
-            client.close()
-        self.assertFalse(client._thread.is_alive())
+        for details in (False, True):
+            client = QuotaClient("unused", events, command_prefix=[sys.executable, "-u", "-c", fake_server])
+            client.start(**({"details": True} if details else {}))
+            try:
+                kind, value = events.get(timeout=3)
+                self.assertEqual(kind, "usage")
+                if details:
+                    self.assertIsInstance(value, QuotaSnapshot)
+                    self.assertEqual(value.five_hour.used_percent, 42.0)
+                else:
+                    self.assertEqual(value, 42.0)
+            finally:
+                client.close()
+            self.assertFalse(client._thread.is_alive())
 
     @unittest.skipUnless(os.name == "nt", "Windows subprocess tree regression")
     def test_close_finishes_when_descendant_keeps_output_pipe_open(self):

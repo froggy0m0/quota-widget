@@ -2,33 +2,79 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import queue
 import subprocess
 import threading
 
 from process_cleanup import terminate_process
+from quota_details import QuotaSnapshot, QuotaWindow, unavailable_window
 
 POLL_SECONDS = 60
 
 
-def get_five_hour_usage(document: dict) -> float:
+def _find_bucket(document: dict, bucket_id: str, window: str) -> dict | None:
+    if document["status"] != "SUCCESS" or document["command"]["name"] != "usage":
+        raise ValueError
+    for group in document["command"]["data"]["groups"]:
+        for bucket in group["buckets"]:
+            if isinstance(bucket, dict) and bucket.get("id") == bucket_id and bucket.get("window") == window:
+                return bucket
+    return None
+
+
+def _used_percentage(bucket: dict) -> float:
+    remaining = bucket["remaining_fraction"]
+    if type(remaining) not in (int, float) or not 0 <= remaining <= 1:
+        raise ValueError
+    return round((1 - remaining) * 100, 8)
+
+
+def _five_hour_bucket(document: dict) -> tuple[dict, float]:
     try:
-        if document["status"] != "SUCCESS" or document["command"]["name"] != "usage":
-            raise ValueError
-        for group in document["command"]["data"]["groups"]:
-            for bucket in group["buckets"]:
-                if bucket["id"] == "gemini-5h" and bucket["window"] == "5h":
-                    remaining = bucket["remaining_fraction"]
-                    if type(remaining) in (int, float) and 0 <= remaining <= 1:
-                        return round((1 - remaining) * 100, 8)
-                    raise ValueError
+        bucket = _find_bucket(document, "gemini-5h", "5h")
+        if bucket is not None:
+            return bucket, _used_percentage(bucket)
     except (KeyError, TypeError, ValueError):
         pass
     raise ValueError("Gemini 5시간 사용률을 확인할 수 없습니다.")
 
 
+def get_five_hour_usage(document: dict) -> float:
+    return _five_hour_bucket(document)[1]
+
+
+def _window(bucket: dict, used: float) -> QuotaWindow:
+    reset = bucket.get("reset_time")
+    if reset is None or reset == "":
+        return QuotaWindow(used, None, "available", "missing")
+    try:
+        instant = datetime.fromisoformat(reset)
+        if instant.utcoffset() is None:
+            raise ValueError
+        return QuotaWindow(used, instant.timestamp(), "available", "available")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return QuotaWindow(used, None, "available", "invalid")
+
+
+def get_quota_snapshot(document: dict) -> QuotaSnapshot:
+    bucket, used = _five_hour_bucket(document)
+    five_hour = _window(bucket, used)
+    try:
+        bucket = _find_bucket(document, "gemini-weekly", "weekly")
+        weekly = (_window(bucket, _used_percentage(bucket)) if bucket is not None
+                  else unavailable_window("missing"))
+    except (KeyError, TypeError, ValueError):
+        weekly = unavailable_window("invalid")
+    return QuotaSnapshot(five_hour, weekly)
+
+
 def read_usage(*, start_process=subprocess.Popen) -> float:
+    return _read(get_five_hour_usage, start_process)
+
+
+def _read(parse, start_process):
     process = None
     try:
         process = start_process(
@@ -39,7 +85,7 @@ def read_usage(*, start_process=subprocess.Popen) -> float:
         stdout, _ = process.communicate(timeout=20)
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, process.args)
-        return get_five_hour_usage(json.loads(stdout))
+        return parse(json.loads(stdout))
     except FileNotFoundError:
         raise RuntimeError("Antigravity CLI(agy)를 찾을 수 없습니다.") from None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -61,7 +107,8 @@ class GeminiQuotaClient:
         self._process = None
         self._thread = threading.Thread(target=self._run, name="gemini-quota-client", daemon=True)
 
-    def start(self) -> None:
+    def start(self, *, details: bool = False) -> None:
+        self._details = details
         self._thread.start()
 
     def close(self) -> None:
@@ -84,7 +131,9 @@ class GeminiQuotaClient:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                event = ("usage", read_usage(start_process=self._start_process))
+                value = (_read(get_quota_snapshot, self._start_process) if self._details
+                         else read_usage(start_process=self._start_process))
+                event = ("usage", value)
             except RuntimeError as exc:
                 event = ("error", str(exc))
             finally:

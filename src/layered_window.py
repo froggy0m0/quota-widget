@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from typing import TYPE_CHECKING
 
-from PIL import Image
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 def enable_dpi_awareness() -> None:
@@ -67,6 +69,8 @@ class LayeredWindow:
         self.user.GetWindowRect.restype = wintypes.BOOL
         self.user.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
         self.user.MonitorFromWindow.restype = wintypes.HANDLE
+        self.user.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        self.user.MonitorFromPoint.restype = wintypes.HANDLE
         self.user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
         self.user.GetMonitorInfoW.restype = wintypes.BOOL
         self.user.SetWindowPos.argtypes = [
@@ -107,17 +111,33 @@ class LayeredWindow:
     def dpi_scale(self) -> float:
         return (self.user.GetDpiForWindow(self.hwnd) or 96) / 96
 
-    def resize(self, width: int, height: int, *, initial: bool = False) -> None:
-        rect = wintypes.RECT()
-        if not self.user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
+    def work_area_at(self, x: int, y: int) -> tuple[int, int, int, int]:
+        monitor = self.user.MonitorFromPoint(wintypes.POINT(x, y), 2)
+        work = self._monitor_work_area(monitor)
+        return work.left, work.top, work.right, work.bottom
+
+    def move_popup(self, popup, x: int, y: int) -> None:
+        hwnd = self.user.GetAncestor(popup.winfo_id(), 2)
+        if not self.user.SetWindowPos(hwnd, None, x, y, 0, 0, 0x0015):
             raise ctypes.WinError(ctypes.get_last_error())
-        monitor = self.user.MonitorFromWindow(self.hwnd, 2)
+
+    def _monitor_work_area(self, monitor):
         info = MonitorInfo()
         info.size = ctypes.sizeof(info)
         if not self.user.GetMonitorInfoW(monitor, ctypes.byref(info)):
             raise ctypes.WinError(ctypes.get_last_error())
-        work = info.work
-        x, y = rect.left, rect.top
+        return info.work
+
+    def window_bounds(self) -> tuple[int, int, int, int]:
+        rect = wintypes.RECT()
+        if not self.user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    def resize(self, width: int, height: int, *, initial: bool = False) -> None:
+        x, y, _, _ = self.window_bounds()
+        monitor = self.user.MonitorFromWindow(self.hwnd, 2)
+        work = self._monitor_work_area(monitor)
         if initial:
             x, y = work.right - width - 24, work.top + 24
         x = min(max(x, work.left), max(work.left, work.right - width))
