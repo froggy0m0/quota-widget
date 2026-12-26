@@ -19,6 +19,7 @@ description: Antigravity CLI에서 조회한 Gemini 5시간·주간 사용률을
 
 - **5시간 창:** `id: "gemini-5h"`, `window: "5h"` 버킷의 `remaining_fraction`과 `reset_time`을 사용한다.
 - **주간 창:** `id: "gemini-weekly"`, `window: "weekly"` 버킷의 `remaining_fraction`과 `reset_time`을 사용한다. 5시간 값이 없거나 무효하면 조회 실패로 처리하고, 5시간이 유효할 때 주간 창이 없거나 사용률 형식이 잘못된 경우는 정상 처리하며 상세 표에 각각 `응답에 없음`·`값 확인 불가`로 표시한다.
+- **비대상 버킷 무시:** `id`나 `window`가 없거나 대상(`gemini-5h`, `gemini-weekly`)과 무관한 버킷 항목은 건너뛰고 대상 버킷만 조회한다.
 
 근거 · [2026-12-13_gemini-사용률.md](../canvases/2026-12-13_gemini-%EC%82%AC%EC%9A%A9%EB%A5%A0.md) (REASONS 1·Gemini 사용량 데이터 출처), [2026-12-26_막대-패널-호버-상세정보.md](../canvases/2026-12-26_%EB%A7%89%EB%8C%80-%ED%8C%A8%EB%84%90-%ED%98%B8%EB%B2%84-%EC%83%81%EC%84%B8%EC%A0%95%EB%B3%B4.md) (요구사항과 작업 범위, REASONS 3·사용률·잔여율 계산 및 누락·실패 상태 표기)
 
