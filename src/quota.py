@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from process_cleanup import terminate_process
+
 ALLOWED_METHODS = frozenset({"initialize", "initialized", "account/rateLimits/read"})
 POLL_SECONDS = 60
 REQUEST_TIMEOUT_SECONDS = 20
@@ -91,39 +93,30 @@ class QuotaClient:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="quota-client", daemon=True)
         self._process: subprocess.Popen[str] | None = None
+        self._process_lock = threading.Lock()
 
     def start(self) -> None:
         self._thread.start()
 
     def close(self) -> None:
         self._stop.set()
-        self._stop_process()
-        self._thread.join(timeout=2)
+        try:
+            self._stop_process()
+        finally:
+            self._thread.join(timeout=2)
 
     def _stop_process(self) -> None:
-        process = self._process
-        if process is None:
-            return
-        try:
-            if process.stdin is not None and not process.stdin.closed:
-                process.stdin.close()
-            process.wait(timeout=0.5)
-        except (OSError, subprocess.TimeoutExpired):
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=1)
-        finally:
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            self._process = None
+        with self._process_lock:
+            process, self._process = self._process, None
+        if process is not None:
+            # Kill the owned process tree before waiting for pipe readers.
+            # Closing a buffered output stream from another thread can block.
+            terminate_process(process)
+            if process.stdin is not None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -141,32 +134,31 @@ class QuotaClient:
         command = list(self.command_prefix or [self.codex_path])
         command += ["app-server", "--listen", "stdio://"]
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            creationflags=creation_flags,
-        )
-        self._process = process
+        with self._process_lock:
+            if self._stop.is_set():
+                return
+            process = subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                creationflags=creation_flags,
+            )
+            self._process = process
         lines: queue.Queue[str | None] = queue.Queue()
 
         def read_stdout() -> None:
             assert process.stdout is not None
             try:
-                for line in process.stdout:
-                    lines.put(line)
+                with process.stdout:
+                    for line in process.stdout:
+                        lines.put(line)
             finally:
                 lines.put(None)
 
         def drain_stderr() -> None:
             assert process.stderr is not None
-            for _ in process.stderr:
-                pass  # Drain without exposing process diagnostics or credentials.
+            with process.stderr:
+                for _ in process.stderr:
+                    pass  # Drain without exposing process diagnostics or credentials.
 
         threading.Thread(target=read_stdout, name="quota-stdout", daemon=True).start()
         threading.Thread(target=drain_stderr, name="quota-stderr", daemon=True).start()
