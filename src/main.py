@@ -514,6 +514,8 @@ class DeerWidget:
             )
             self._cleanup_thread.start()
         try:
+            if getattr(self, "_width_window", None) is not None:
+                self._save_settings()
             self.tooltip.hide()
         finally:
             self.root.destroy()
