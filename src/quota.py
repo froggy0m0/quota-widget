@@ -103,7 +103,7 @@ class QuotaClient:
         try:
             self._stop_process()
         finally:
-            self._thread.join(timeout=2)
+            self._thread.join(timeout=6)
 
     def _stop_process(self) -> None:
         with self._process_lock:
