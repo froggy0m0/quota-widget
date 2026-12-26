@@ -286,12 +286,10 @@ class DeerWidget:
         self._refresh_options()
 
     def _refresh_options(self) -> None:
-        if self.tooltip.detail_anchor is not None:
-            self.tooltip.hide()
         self.visible_providers = [p for p in PROVIDERS if p in self.visible_providers]
-        self._save_settings()
         self._sync_menu()
         self._set_appearance(self.style, self.size, save=False, render=False)
+        self._save_settings()
         self._start_client()
 
     def _sync_menu(self) -> None:
