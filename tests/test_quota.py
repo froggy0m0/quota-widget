@@ -1,5 +1,9 @@
 import json
 import queue
+import os
+import subprocess
+import threading
+import ctypes
 import sys
 import tempfile
 import time
@@ -58,6 +62,57 @@ for line in sys.stdin:
         finally:
             client.close()
         self.assertFalse(client._thread.is_alive())
+
+    @unittest.skipUnless(os.name == "nt", "Windows subprocess tree regression")
+    def test_close_finishes_when_descendant_keeps_output_pipe_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory) / "child.pid"
+            server = r'''import json, subprocess, sys
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                         stdout=sys.stdout, stderr=sys.stderr)
+Path(sys.argv[1]).write_text(str(child.pid))
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("method") == "initialize":
+        print(json.dumps({"id": message["id"], "result": {}}), flush=True)
+    elif message.get("method") == "account/rateLimits/read":
+        print(json.dumps({"id": message["id"], "result": {"rateLimits": {
+            "primary": {"usedPercent": 42, "windowDurationMins": 300}}}}), flush=True)
+'''
+            events = queue.Queue()
+            client = QuotaClient("unused", events, command_prefix=[
+                sys.executable, "-u", "-c", server, str(pid_file)
+            ])
+            client.start()
+            closer = None
+            try:
+                self.assertEqual(events.get(timeout=5), ("usage", 42.0))
+                closer = threading.Thread(target=client.close, daemon=True)
+                closer.start()
+                closer.join(timeout=5)
+                self.assertFalse(closer.is_alive(), "cleanup blocked on inherited pipe")
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_ulong]
+                kernel.OpenProcess.restype = ctypes.c_void_p
+                kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+                handle = kernel.OpenProcess(0x00100000, False, int(pid_file.read_text()))
+                if handle:
+                    try:
+                        self.assertEqual(kernel.WaitForSingleObject(handle, 2000), 0)
+                    finally:
+                        kernel.CloseHandle(handle)
+            finally:
+                if pid_file.exists():
+                    subprocess.run(
+                        ["taskkill", "/PID", pid_file.read_text(), "/T", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                    )
+                if client._process is not None and client._process.poll() is None:
+                    client._process.kill()
+                if closer is not None:
+                    closer.join(timeout=3)
 
     def test_codex_path_validation(self):
         with tempfile.TemporaryDirectory() as directory:

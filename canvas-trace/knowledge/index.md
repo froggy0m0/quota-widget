@@ -9,3 +9,4 @@
 ## 등록된 정본
 
 - [Gemini 5시간 사용률 표시](canonical/gemini-%EC%82%AC%EC%9A%A9%EB%A5%A0.md)
+- [다중 공급자 표시 및 테마](canonical/%EB%8B%A4%EC%A4%91-%EA%B3%B5%EA%B8%89%EC%9E%90-%ED%91%9C%EC%8B%9C.md)
