@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 import cli_chatgpt
 import cli_gemini
-from canonical_review import COMMON_CRITERIA, VALIDATION_CRITERIA, is_tool_path, review_problem
+from canonical_review import COMMON_CRITERIA, GLOSSARY_PATH, VALIDATION_CRITERIA, is_tool_path, review_problem
 from push_range import PushRangeError, comparison_start
 
 ADVICE_HEADING_RE = re.compile(
@@ -71,6 +71,7 @@ def validate_change(base_sha: str, local_sha: str) -> str:
 이번 push 대상 커밋 C: {local_sha}
 
 A와 C에 저장된 상태의 차이를 확인하고, 기준 추적에는 A의 기존 정본·선행 캔버스(`git show A:...`)와 A→C의 캔버스 결정을, 현재 구현·정본 대조에는 C의 파일을 읽어.
+용어집({GLOSSARY_PATH}, 존재 시)도 A와 C의 커밋 스냅샷에서 대조하고 그 결과를 관련 항목에 포함해.
 커밋 스냅샷(`git diff`/`git show`)의 정적 읽기 대조만 수행하고, 코드 실행이나 임의 퍼징·반복 실험은 하지 마.
 작업 디렉터리의 미커밋 내용이나 현재 브랜치의 최신 상태는 검증에 사용하지 마.
 {COMMON_CRITERIA}
@@ -84,10 +85,15 @@ A와 C에 저장된 상태의 차이를 확인하고, 기준 추적에는 A의 �
 
 답변 첫 줄은 PASS, MISMATCH, INCONCLUSIVE 중 하나만 정확히 출력해.
 항목별로 먼저 판정하고, 최종 첫 줄은 심각도 순위(MISMATCH > INCONCLUSIVE > PASS)에 따라 가장 높은 판정 1개를 출력해.
-MISMATCH는 확정된 유효 기준(A의 정본·선행 캔버스 + A→C 캔버스 결정)에 대해 코드 위반, 캔버스 명세 누락·불일치, 또는 근거 없는 정본 정책 추가·변경·삭제가 확인될 때 사용해.
+MISMATCH는 확정된 유효 기준(A의 정본·선행 캔버스 + A→C 캔버스 결정)에 대해 코드 위반, 캔버스 명세 누락·불일치, 근거 없는 정본 정책 추가·변경·삭제, A→C에서 추가·의미 변경한 정본 명세의 캔버스 REASONS 근거 링크 누락·오연결, 또는 유지되는 정본 명세의 기존 유효 근거 링크 무단 삭제가 확인될 때 사용해.
+단순 표현 교정·기존 정본에만 근거한 유지 항목에는 신규 근거 링크를 요구하지 않아. 기존 유효 근거 링크 무단 삭제는 이 예외와 관계없이 MISMATCH야.
+용어집 관련 MISMATCH는 위 용어집 검증 기준과 예외를 적용해 판단해.
 첫 위반에서 멈추지 말고 세 항목을 모두 확인해 모든 위반과 보류를 한 번에 보고해. 각 위반에 기준 출처·도달 조건·위반 위치(코드 또는 문서)·대조 결과를 적어.
 확정된 위반은 없지만 필수 적용 기준을 확정하거나 검증할 근거가 부족하면(대체 관계 불명확 충돌, 캔버스 없는 코드 정책 변경, 근거 읽기 불가) INCONCLUSIVE야. 막연한 가능성이나 범위 밖 가설은 근거 부족으로 세지 마.
-확정된 위반과 보류가 모두 없으면 PASS야. 문서에 명시적 요구가 없는 비표준 실행 환경이나 극단적 경계 가정은 차단 근거로 삼지 마. 이런 관찰과 범위 확장 제안·비충돌 구현 세부 사항 과잉 수록·정본 표현 보강은 PASS 설명의 '참고 조언:' 아래에 적어.
+용어집과 캔버스·정본의 정의가 충돌해 유효 기준을 확정할 수 없는 경우에도 INCONCLUSIVE야.
+구현 세부 사항·플랫폼 기본 동작 등 비차단 대상에 확인할 전제나 안내 사항이 있어도 이를 차단 사유로 삼지 말고 필요한 경우에만 차단 사유와 구분된 간결한 참고 조언으로 남겨. 실제 유효 기준 위반, 캔버스 없는 신규 외부 정책 변경, 필수 적용 기준의 확정·검증 근거 부족은 참고 조언으로 완화하지 마.
+확정된 위반과 보류가 모두 없으면 PASS야. 문서에 명시적 요구가 없는 비표준 실행 환경이나 극단적 경계 가정은 차단 근거로 삼지 마. 이런 관찰과 범위 확장 제안·비충돌 구현 세부 사항 과잉 수록·근거 링크의 사소한 표기 차이·정본 표현 보강은 PASS 설명의 '참고 조언:' 아래에 적어.
+위 용어집 예외에 해당하는 표현이나 유효 기준과 충돌하지 않는 단독 용어집 추가·정리는 다른 위반이나 보류가 없다면 PASS야.
 둘째 줄부터 세 항목의 결과와 필요한 설명을 적어.
 판정 앞에는 인사말, 서식, 코드 블록을 붙이지 마.
 """

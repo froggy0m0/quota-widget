@@ -141,7 +141,7 @@ def create_pr(repository: str, branch: str, target: str, commit: str, *, title: 
     if gh_api(work_ref)["object"]["sha"] != commit:
         raise ValueError("원격 작업 브랜치가 지정한 커밋을 가리키지 않습니다.")
     pr = gh_api(f"{endpoint}/pulls", "--input", "-", payload={
-        "head": branch, "base": target, "title": title, "body": body, "draft": False,
+        "head": branch, "base": target, "title": title, "body": body, "draft": True,
     })
     return pr["html_url"]
 

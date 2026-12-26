@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -25,16 +26,22 @@ REVIEW_ITEMS = (
 CONCLUSIONS = {"pass": "success", "fail": "failure", "inconclusive": "action_required"}
 
 
+def validate_repository(repository: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or repository.endswith(("/.", "/..")):
+        raise ValueError("repository는 OWNER/REPO 형식이어야 합니다.")
+
+
 def read_result(path: Path) -> dict:
     result = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(result, dict):
         raise ValueError("검토 결과는 JSON 객체여야 합니다.")
-    for field in ("repository", "base_ref", "head_sha", "base_sha", "verdict"):
+    for field in ("repository", "base_ref", "head_sha", "base_sha", "pr_text_sha256", "verdict"):
         if not isinstance(result.get(field), str) or not result[field].strip():
             raise ValueError(f"검토 결과의 {field}를 채워 주세요.")
     repository = result["repository"]
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or repository.endswith(("/.", "/..")):
-        raise ValueError("repository는 OWNER/REPO 형식이어야 합니다.")
+    validate_repository(repository)
+    if not re.fullmatch(r"[0-9a-f]{64}", result["pr_text_sha256"]):
+        raise ValueError("pr_text_sha256은 64자리 소문자 16진수여야 합니다.")
     if type(result.get("pr_number")) is not int or result["pr_number"] < 1:
         raise ValueError("pr_number는 양의 정수여야 합니다.")
     for field in ("head_sha", "base_sha"):
@@ -83,7 +90,7 @@ def app_jwt(app_id: int, pem: bytes) -> str:
     return (message + b"." + encode(signature)).decode("ascii")
 
 
-def installation_auth(repository: str) -> tuple[int, str]:
+def installation_auth(repository: str, *, read_only: bool = False) -> tuple[int, str]:
     directory = Path(os.environ.get("CANVAS_TRACE_CONFIG_DIR", Path.home() / ".config" / "canvas-trace"))
     config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     app_id = config.get("app_id") if isinstance(config, dict) else None
@@ -91,11 +98,38 @@ def installation_auth(repository: str) -> tuple[int, str]:
         raise ValueError("config.json의 app_id는 양의 정수여야 합니다.")
     jwt = app_jwt(app_id, (directory / "review-app.pem").read_bytes())
     installation = api("GET", f"repos/{repository}/installation", jwt)
+    permissions = {"pull_requests": "read"}
+    if not read_only:
+        permissions["checks"] = "write"
     session = api("POST", f"app/installations/{int(installation['id'])}/access_tokens", jwt, {
         "repositories": [repository.split("/")[1]],
-        "permissions": {"checks": "write", "pull_requests": "read"},
+        "permissions": permissions,
     })
     return app_id, session["token"]
+
+
+def fetch_pr(repository: str, number: int, token: str) -> dict:
+    pr = api("GET", f"repos/{repository}/pulls/{number}", token)
+    if pr["state"] != "open":
+        raise ValueError("열린 PR에서만 교차검토할 수 있습니다.")
+    title = pr["title"]
+    body = "" if pr["body"] is None else pr["body"]
+    if not isinstance(title, str) or not isinstance(body, str):
+        raise ValueError("PR 제목과 본문은 문자열이어야 합니다.")
+    encoded = json.dumps([title, body], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return {
+        "repository": repository, "pr_number": number, "base_ref": pr["base"]["ref"],
+        "head_sha": pr["head"]["sha"], "base_sha": pr["base"]["sha"],
+        "title": title, "body": body, "pr_text_sha256": hashlib.sha256(encoded).hexdigest(),
+    }
+
+
+def review_basis(data: dict) -> tuple[str, str, str, str]:
+    return data["base_ref"], data["head_sha"], data["base_sha"], data["pr_text_sha256"]
+
+
+def summary_basis(base: str, digest: str) -> str:
+    return f"Base: `{base}`\n\npr_text_sha256: `{digest}`"
 
 
 def check_name_for_base(base_ref: str) -> str:
@@ -133,25 +167,29 @@ def record_review(result: dict, app_id: int, token: str) -> int:
     number = result["pr_number"]
     head = result["head_sha"]
     base = result["base_sha"]
-    expected = (result["base_ref"], head, base)
+    expected = review_basis(result)
     check_name = check_name_for_base(result["base_ref"])
     endpoint = f"repos/{repository}"
     external_id = f"canvas-trace:{repository.lower()}:{number}:{head}"
     existing = find_check(endpoint, head, external_id, app_id, token, check_name)
 
-    pr = api("GET", f"{endpoint}/pulls/{number}", token)
-    current = (pr["base"]["ref"], pr["head"]["sha"], pr["base"]["sha"])
-    if pr["state"] != "open":
-        raise ValueError("열린 PR에서만 검토 상태를 기록할 수 있습니다.")
+    current = review_basis(fetch_pr(repository, number, token))
     stale = current != expected
     conclusion = "action_required" if stale else CONCLUSIONS[result["verdict"]]
-    if stale and (existing is None or existing["conclusion"] != "success"):
-        print("[PR 검토] 대상 브랜치 또는 커밋이 변경됐습니다. 다시 검토해 주세요.", file=sys.stderr)
-        return 1
-
-    summary = f"PR #{number}\n\n대상 브랜치: `{expected[0]}`\n\nHead: `{head}`\n\nBase: `{base}`"
     if stale:
-        summary += f"\n\n현재 대상: `{current[0]}` / `{current[1]}` / `{current[2]}`. 재검토가 필요합니다."
+        if existing is None or existing["conclusion"] != "success":
+            print("[PR 검토] 대상 브랜치, 커밋 또는 PR 제목·본문이 변경됐습니다. 다시 검토해 주세요.", file=sys.stderr)
+            return 1
+        # Only trust the fixed header, never matching text from reviewer evidence.
+        previous = (existing.get("output") or {}).get("summary") or ""
+        if previous.split("\n\n", 5)[3:5] == summary_basis(current[2], current[3]).split("\n\n"):
+            print("[PR 검토] 오래된 검토 결과를 거부했습니다. 현재 PR의 기존 success를 유지합니다.", file=sys.stderr)
+            return 1
+
+    summary = f"PR #{number}\n\n대상 브랜치: `{expected[0]}`\n\nHead: `{head}`\n\n"
+    summary += summary_basis(base, expected[3])
+    if stale:
+        summary += f"\n\n현재 대상: `{current[0]}` / `{current[1]}` / `{current[2]}` / `{current[3]}`. 재검토가 필요합니다."
     summary += "\n\n" + "\n".join(f"- **{key}** — {result['evidence'][key]}" for key in REVIEW_ITEMS)
     payload = {
         "name": check_name,
@@ -185,13 +223,25 @@ def record_review(result: dict, app_id: int, token: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--result-file", required=True,
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--fetch-pr", nargs=2, metavar=("OWNER/REPO", "PR_NUMBER"))
+    mode.add_argument("result", nargs="?", help="Path to the review result JSON")
+    mode.add_argument("--result-file",
                         help="JSON path or filename under Git's canvas-trace/reviews directory")
     args = parser.parse_args()
     try:
-        raw_path = args.result_file
+        if args.fetch_pr:
+            repository, raw_number = args.fetch_pr
+            validate_repository(repository)
+            if not re.fullmatch(r"[1-9][0-9]*", raw_number):
+                raise ValueError("PR 번호는 양의 정수여야 합니다.")
+            number = int(raw_number)
+            _, token = installation_auth(repository, read_only=True)
+            print(json.dumps(fetch_pr(repository, number, token), ensure_ascii=False))
+            return 0
+        raw_path = args.result_file or args.result
         path = Path(raw_path)
-        if not path.is_absolute() and raw_path not in (".", "..") and "/" not in raw_path and "\\" not in raw_path:
+        if args.result_file and not path.is_absolute() and raw_path not in (".", "..") and "/" not in raw_path and "\\" not in raw_path:
             directory = subprocess.check_output(
                 ["git", "rev-parse", "--path-format=absolute", "--git-path", "canvas-trace/reviews"],
                 text=True,
