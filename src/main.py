@@ -470,6 +470,8 @@ class DeerWidget:
             )
         self.canvas.configure(width=width, height=height)
         self.surface.resize(width, height, initial=not self.root.winfo_viewable())
+        if getattr(self, "tooltip", None) is not None:
+            self.tooltip.hide()
         if render:
             self._render()
         if save:
