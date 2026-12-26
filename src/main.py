@@ -508,6 +508,15 @@ class DeerWidget:
         self.clients.clear()
         self.provider_events.clear()
 
+        # Stop every polling loop before waiting for any client's cleanup.
+        for client in clients:
+            stop = getattr(client, "_stop", None)
+            if stop is None:
+                stop = getattr(client, "stop", None)
+            signal = getattr(stop, "set", None)
+            if callable(signal):
+                signal()
+
         def cleanup():
             with ExitStack() as pending:
                 for client in clients:
