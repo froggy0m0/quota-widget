@@ -21,7 +21,8 @@ class BlockingClient:
 class WindowCloseTests(unittest.TestCase):
     def make_widget(self, client):
         widget = DeerWidget.__new__(DeerWidget)
-        widget.client = client
+        widget.clients = {"codex": client}
+        widget.provider_events = {"codex": Mock()}
         widget._closing = False
         widget.tooltip = Mock()
         widget.root = Mock()
