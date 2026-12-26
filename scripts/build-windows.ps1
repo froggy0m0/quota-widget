@@ -38,7 +38,7 @@ VSVersionInfo(
                    flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)),
   kids=[StringFileInfo([StringTable('040904B0', [
     StringStruct('CompanyName', ''),
-    StringStruct('FileDescription', 'Quota Widget for Codex and Claude'),
+    StringStruct('FileDescription', 'Quota Widget for Codex, Gemini, and Claude'),
     StringStruct('FileVersion', '$version'),
     StringStruct('InternalName', 'QuotaWidget'),
     StringStruct('OriginalFilename', '$releaseName.exe'),
