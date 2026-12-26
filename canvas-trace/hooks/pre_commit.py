@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-from canonical_review import CANONICAL_PATH, CANVAS_PATH, INDEX_PATH, is_tool_path
+from canonical_review import CANONICAL_PATH, CANVAS_PATH, GLOSSARY_PATH, INDEX_PATH, is_tool_path
 
 CANVAS_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}_.+\.md")
 LINK_LINE = re.compile(r"\[([^\[\]`]+)\]\((https?://[^\s()]+)\)")
@@ -109,7 +109,7 @@ def main() -> int:
             canvases.append(path)
         elif is_tool_path(path):
             continue
-        elif path == INDEX_PATH or (path.startswith(CANONICAL_PATH) and path.endswith(".md")):
+        elif path in {INDEX_PATH, GLOSSARY_PATH} or (path.startswith(CANONICAL_PATH) and path.endswith(".md")):
             continue
         elif path.lower().endswith(".md"):
             reason = markdown_change_reason(path, status)

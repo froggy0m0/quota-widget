@@ -25,7 +25,7 @@ def review_commit(
 ) -> int:
     prompt = (
         "외부 스킬 문서를 열거나 서브에이전트에 위임하지 말고 직접 검토해.\n"
-        f"커밋 {commit_sha}에 저장된 변경과 해당 커밋의 캔버스·정본을 읽어 "
+        f"커밋 {commit_sha}에 저장된 변경과 해당 커밋의 캔버스·정본·용어집(존재 시)을 읽어 "
         "정본 갱신이 필요한지 검토해. 변경 근거는 지정된 커밋에서 읽어. "
         f"{COMMON_CRITERIA} {AUTHORING_CRITERIA} "
         "파일을 수정하거나 커밋하지 마. 첫 줄에는 NO_UPDATE, UPDATE_NEEDED, INCONCLUSIVE 중 하나만 적어. "
@@ -35,8 +35,9 @@ def review_commit(
         "files에는 canvas-trace/knowledge/canonical/ 아래에서 추가하거나 수정할 Markdown 파일만 넣어. "
         "(canvas-trace/knowledge/index.md는 스크립트가 자동 등록하므로 files에 넣지 마.) "
         "각 정본 파일 맨 위에는 YAML frontmatter로 type: Canonical과 비어 있지 않은 title, description을 반드시 넣고 "
-        "(tags·sources는 필요할 때만 선택), 캔버스가 근거인 기준 문단이나 목록 아래에는 독립된 줄로 "
-        "'근거 · [캔버스 파일명](../canvases/상대경로) (REASONS 번호·주제)' 형식을 적어."
+        "(tags·sources는 필요할 때만 선택), 캔버스가 근거인 기준 문단·목록·표 아래에는 독립된 줄로 "
+        "'근거 · [캔버스 파일명](../canvases/상대경로) (REASONS 번호·주제)' 형식을 적어. "
+        "표와 근거 줄 사이에는 빈 줄을 두고, 서로 다른 결정에 근거하는 명세가 한 표에 함께 있으면 표 셀에 넣지 말고 표 아래 근거 줄에 해당 링크를 모두 유지해."
     )
     try:
         root = repository_root()
