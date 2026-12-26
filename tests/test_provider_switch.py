@@ -144,6 +144,22 @@ class ProviderSwitchTests(unittest.TestCase):
                 widget._click_panel(event)
                 widget._select_provider.assert_called_with("gemini")
 
+    def test_fractional_dpi_click_uses_rounded_row_boundary(self):
+        widget = self.make_widget()
+        widget.display_mode = "bubble"
+        widget.size = 160
+        widget.display_scale = 1.75
+        widget.visible_providers = ["codex", "gemini", "claude"]
+        widget._select_provider = Mock()
+        widget.root.winfo_x.return_value = -1000
+        widget.root.winfo_y.return_value = 100
+        for y, provider in ((103, "codex"), (104, "gemini"), (105, "gemini")):
+            with self.subTest(y=y):
+                event = Mock(x_root=-650, y_root=100 + y)
+                widget._drag_origin = (event.x_root, event.y_root)
+                widget._click_panel(event)
+                widget._select_provider.assert_called_with(provider)
+
     def test_dpi_change_resizes_and_redraws_without_saving_logical_settings(self):
         widget = self.make_widget()
         widget.surface.dpi_scale.return_value = 2.0

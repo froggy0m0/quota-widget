@@ -67,6 +67,11 @@ def panel_layout(
     return tuple(round(value * scale) for value in logical)
 
 
+def bubble_row_top(panel_y: int, index: int, scale: float) -> int:
+    """Return a row boundary in physical pixels, including layout rounding."""
+    return panel_y + round((6 + index * 40) * scale)
+
+
 def render_panel_frame(
     color, gray, size, usage, healthy, font, value_font,
     mode, panel_width, rows, primary, *, scale: float = 1,
@@ -107,7 +112,8 @@ def render_panel_frame(
     colors = {"codex": (229, 231, 235, 77), "gemini": (66, 133, 244, 77),
               "claude": (217, 119, 87, 77)}
     for index, (provider, title, used, available) in enumerate(rows):
-        top = panel_y + px(6 + index * row_height)
+        top = (bubble_row_top(panel_y, index, scale) if mode == "bubble"
+               else panel_y + px(6 + index * row_height))
         left, right = panel_x + px(15), width - px(15)
         if mode == "bubble":
             if provider == primary:

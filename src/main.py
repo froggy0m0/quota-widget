@@ -19,7 +19,7 @@ from PIL import Image, ImageFont, ImageOps
 
 from quota import QuotaClient, find_codex
 from layered_window import LayeredWindow, enable_dpi_awareness
-from rendering import render_frame, render_panel_frame, panel_layout
+from rendering import render_frame, render_panel_frame, panel_layout, bubble_row_top
 from claude_quota import ClaudeQuotaClient
 from gemini_quota import GeminiQuotaClient
 
@@ -433,14 +433,19 @@ class DeerWidget:
         if abs(event.x_root - origin[0]) + abs(event.y_root - origin[1]) > round(4 * self.display_scale):
             return
         _, _, panel_x, panel_y = panel_layout(
-            self.display_mode, self.size, self.panel_width, len(self.visible_providers)
+            self.display_mode, self.size, self.panel_width, len(self.visible_providers),
+            self.display_scale,
         )
         x = (event.x_root - self.root.winfo_x()) / self.display_scale
-        y = (event.y_root - self.root.winfo_y()) / self.display_scale - panel_y - 6
-        if panel_x + 6 <= x < panel_x + self.panel_width - 6 and y >= 0:
-            index = int(y // 40)
-            if index < len(self.visible_providers):
-                self._select_provider(self.visible_providers[index])
+        y = (event.y_root - self.root.winfo_y()) / self.display_scale
+        panel_x /= self.display_scale
+        if panel_x + 6 <= x < panel_x + self.panel_width - 6:
+            for index, provider in enumerate(self.visible_providers):
+                start = bubble_row_top(panel_y, index, self.display_scale) / self.display_scale
+                end = bubble_row_top(panel_y, index + 1, self.display_scale) / self.display_scale
+                if start <= y < end:
+                    self._select_provider(provider)
+                    break
 
     def _popup(self, event: tk.Event) -> None:
         self.menu.tk_popup(event.x_root, event.y_root)
