@@ -48,7 +48,10 @@ description: Antigravity CLI에서 조회한 Gemini 5시간 사용률을 위젯�
 
 ### 3. 백그라운드 클라이언트 및 진단 모드 종료 조건
 
-- **백그라운드 클라이언트 종료 (코드에서 관찰한 동작):** `GeminiQuotaClient`는 데몬 스레드(`gemini-quota-client`)로 동작하며 `close()`가 호출되면 `self._stop.set()`을 설정한다. 종료 요청 시 60초 대기 중이면 대기를 즉시 끝내고 조회 루프를 종료한다. 이미 진행 중인 `agy` 호출은 즉시 취소되지 않으며, 호출이 완료되거나 타임아웃되면 추가 조회 없이 루프를 종료한다. 조회가 끝났을 때 종료 플래그가 설정되어 있으면 결과를 큐에 넣지 않는다.
+- **백그라운드 클라이언트 종료:** 종료 요청 시 60초 대기를 즉시 중단하고, 진행 중인 Gemini 조회도 취소한다. Windows에서는 위젯이 생성해 소유한 CLI 프로세스와 그 후손 프로세스를 종료한 뒤 정리하며, 종료 요청 이후의 조회 결과는 반영하지 않는다.
+
+근거 · [2026-12-19_다중-공급자-표시.md](../canvases/2026-12-19_다중-공급자-표시.md) (REASONS 6·조회 중 프로세스 종료와 메뉴 용어)
+
 - **진단 모드(`--probe --provider gemini`) 종료 (코드에서 관찰한 동작):** `src/main.py`의 `probe()`는 최대 25초(`deadline = time.monotonic() + 25`) 동안 이벤트를 대기한다.
   - `usage` 이벤트를 받으면 종료 코드 `0`을 반환한다. 표준 출력을 사용할 수 있으면 `PASS: agy Gemini five-hour quota, displayed usage {float(_value):.0f}%.`를 출력한다.
   - `error` 이벤트 수신 시 `RuntimeError`로 전환하고, 25초 초과 시 `TimeoutError("Probe timed out.")`를 발생시킨다. 예외 처리에서 종료 코드 `1`을 반환하며, 표준 오류를 사용할 수 있으면 `FAIL: {exc}`를 출력한다.
