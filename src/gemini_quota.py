@@ -19,7 +19,7 @@ def _find_bucket(document: dict, bucket_id: str, window: str) -> dict | None:
         raise ValueError
     for group in document["command"]["data"]["groups"]:
         for bucket in group["buckets"]:
-            if bucket["id"] == bucket_id and bucket["window"] == window:
+            if isinstance(bucket, dict) and bucket.get("id") == bucket_id and bucket.get("window") == window:
                 return bucket
     return None
 
