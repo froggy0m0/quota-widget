@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import queue
 import shutil
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from process_cleanup import terminate_process
+from quota_details import QuotaSnapshot, QuotaWindow, epoch_window, unavailable_window
 
 ALLOWED_METHODS = frozenset({"initialize", "initialized", "account/rateLimits/read"})
 POLL_SECONDS = 60
@@ -22,6 +22,17 @@ REQUEST_TIMEOUT_SECONDS = 20
 
 def get_five_hour_usage(result: Any) -> float:
     """Return the Codex 300-minute used percentage, rejecting bad responses."""
+    return _five_hour_window(_codex_bucket(result)).used_percent
+
+
+def get_quota_snapshot(result: Any) -> QuotaSnapshot:
+    bucket = _codex_bucket(result)
+    five_hour = _five_hour_window(bucket)
+    weekly = _window(bucket, 10080)
+    return QuotaSnapshot(five_hour, weekly)
+
+
+def _codex_bucket(result: Any) -> dict:
     if not isinstance(result, dict):
         raise ValueError("Invalid Codex quota response.")
 
@@ -34,18 +45,30 @@ def get_five_hour_usage(result: Any) -> float:
     if not isinstance(bucket, dict):
         raise ValueError("No 300-minute Codex quota is available.")
 
+    return bucket
+
+
+def _five_hour_window(bucket: dict) -> QuotaWindow:
+    window = _window(bucket, 300)
+    if window.status == "invalid":
+        raise ValueError("Invalid quota percentage.")
+    if window.status == "missing":
+        raise ValueError("No 300-minute Codex quota is available.")
+    return window
+
+
+def _window(bucket: dict, minutes: int) -> QuotaWindow:
     for name in ("primary", "secondary"):
         window = bucket.get(name)
-        if not isinstance(window, dict) or window.get("windowDurationMins") != 300:
+        if not isinstance(window, dict) or window.get("windowDurationMins") != minutes:
             continue
         used = window.get("usedPercent")
         if isinstance(used, bool) or not isinstance(used, (int, float)):
-            raise ValueError("Invalid quota percentage.")
-        value = float(used)
-        if not math.isfinite(value) or not 0 <= value <= 100:
-            raise ValueError("Invalid quota percentage.")
-        return value
-    raise ValueError("No 300-minute Codex quota is available.")
+            return unavailable_window("invalid")
+        if not 0 <= used <= 100:
+            return unavailable_window("invalid")
+        return epoch_window(float(used), window.get("resetsAt"))
+    return unavailable_window("missing")
 
 
 def find_codex(explicit_path: str | None = None) -> str:
@@ -95,7 +118,8 @@ class QuotaClient:
         self._process: subprocess.Popen[str] | None = None
         self._process_lock = threading.Lock()
 
-    def start(self) -> None:
+    def start(self, *, details: bool = False) -> None:
+        self._details = details
         self._thread.start()
 
     def close(self) -> None:
@@ -182,7 +206,8 @@ class QuotaClient:
             response = self._wait_response(process, lines, request_id)
             if "error" in response:
                 raise RuntimeError("Codex rejected the quota request. Check your ChatGPT sign-in.")
-            self.events.put(("usage", get_five_hour_usage(response.get("result"))))
+            parse = get_quota_snapshot if self._details else get_five_hour_usage
+            self.events.put(("usage", parse(response.get("result"))))
             if self._stop.wait(POLL_SECONDS):
                 return
         if process.poll() is not None:

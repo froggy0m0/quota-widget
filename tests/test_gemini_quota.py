@@ -6,7 +6,7 @@ import sys
 import threading
 from unittest.mock import Mock, patch
 
-from gemini_quota import get_five_hour_usage, GeminiQuotaClient, read_usage
+from gemini_quota import get_five_hour_usage, GeminiQuotaClient, get_quota_snapshot, read_usage
 
 
 class GeminiUsageTests(unittest.TestCase):
@@ -36,6 +36,46 @@ class GeminiUsageTests(unittest.TestCase):
 
     def test_selects_gemini_five_hour_bucket_and_converts_remaining_to_used(self):
         self.assertEqual(get_five_hour_usage(self.document), 8.0)
+
+    def test_snapshot_parses_both_windows_and_optional_reset(self):
+        weekly = self.document["command"]["data"]["groups"][1]["buckets"][0]
+        weekly["reset_time"] = "1970-01-01T01:02:00+01:00"
+        for reset, expected, timestamp in (
+            ("1970-01-01T00:01:00Z", "available", 60),
+            ("", "missing", None),
+            (None, "missing", None),
+            ("1970-01-01T00:01:00", "invalid", None),
+            ("invalid", "invalid", None),
+        ):
+            with self.subTest(reset=reset):
+                self.five_hour_bucket["reset_time"] = reset
+                snapshot = get_quota_snapshot(self.document)
+                self.assertEqual(snapshot.five_hour.reset_status, expected)
+                self.assertEqual(snapshot.five_hour.resets_at, timestamp)
+                self.assertEqual(snapshot.weekly.used_percent, 87)
+                self.assertEqual(snapshot.weekly.resets_at, 120)
+        weekly.pop("remaining_fraction")
+        self.assertEqual(get_quota_snapshot(self.document).weekly.status, "invalid")
+        self.document["command"]["data"]["groups"][1]["buckets"].remove(weekly)
+        self.five_hour_bucket["remaining_fraction"] = 1
+        self.five_hour_bucket.pop("reset_time")
+        snapshot = get_quota_snapshot(self.document)
+        self.assertEqual(snapshot.weekly.status, "missing")
+        self.assertEqual(snapshot.five_hour.used_percent, 0)
+        self.assertEqual(snapshot.five_hour.reset_status, "missing")
+
+    def test_detailed_client_emits_snapshot_under_usage_event(self):
+        events = queue.Queue()
+        client = GeminiQuotaClient(events)
+        process = Mock(returncode=0)
+        process.communicate.return_value = (json.dumps(self.document), "")
+        with patch.object(client, "_start_process", return_value=process), \
+                patch("gemini_quota.terminate_process"):
+            client.start(details=True)
+            try:
+                self.assertEqual(events.get(timeout=2), ("usage", get_quota_snapshot(self.document)))
+            finally:
+                client.close()
 
     def test_rejects_missing_remaining_fraction(self):
         del self.five_hour_bucket["remaining_fraction"]
