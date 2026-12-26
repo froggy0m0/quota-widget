@@ -432,14 +432,15 @@ class DeerWidget:
         origin = getattr(self, "_drag_origin", (event.x_root, event.y_root))
         if abs(event.x_root - origin[0]) + abs(event.y_root - origin[1]) > round(4 * self.display_scale):
             return
-        _, _, panel_x, panel_y = panel_layout(
+        width, _, panel_x, panel_y = panel_layout(
             self.display_mode, self.size, self.panel_width, len(self.visible_providers),
             self.display_scale,
         )
         x = (event.x_root - self.root.winfo_x()) / self.display_scale
         y = (event.y_root - self.root.winfo_y()) / self.display_scale
-        panel_x /= self.display_scale
-        if panel_x + 6 <= x < panel_x + self.panel_width - 6:
+        left = (panel_x + round(6 * self.display_scale)) / self.display_scale
+        right = (width - round(7 * self.display_scale)) / self.display_scale
+        if left <= x < right:
             for index, provider in enumerate(self.visible_providers):
                 start = bubble_row_top(panel_y, index, self.display_scale) / self.display_scale
                 end = bubble_row_top(panel_y, index + 1, self.display_scale) / self.display_scale

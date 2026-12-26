@@ -160,6 +160,21 @@ class ProviderSwitchTests(unittest.TestCase):
                 widget._click_panel(event)
                 widget._select_provider.assert_called_with(provider)
 
+        width, _, panel_x_scaled, _ = panel_layout("bubble", 160, 148, 3, 1.75)
+        left = panel_x_scaled + round(6 * 1.75)
+        right = width - round(7 * 1.75)
+        for x, selected in ((left - 1, False), (left, True),
+                            (right - 1, True), (right, False)):
+            with self.subTest(x=x):
+                widget._select_provider.reset_mock()
+                event = Mock(x_root=-1000 + x, y_root=204)
+                widget._drag_origin = (event.x_root, event.y_root)
+                widget._click_panel(event)
+                if selected:
+                    widget._select_provider.assert_called_once_with("gemini")
+                else:
+                    widget._select_provider.assert_not_called()
+
     def test_dpi_change_resizes_and_redraws_without_saving_logical_settings(self):
         widget = self.make_widget()
         widget.surface.dpi_scale.return_value = 2.0
